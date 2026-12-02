@@ -44,6 +44,20 @@ public static class DubMixer
         return candidate;
     }
 
+    /// <summary>
+    /// The un-numbered output name a dub is written to ("Name (English dub).ext") — the name itself, before any
+    /// collision bump. Use this to test whether a dubbed file for a video already exists, since <see cref="SuggestOutput"/>
+    /// returns the next free (numbered) name once that file is present.
+    /// </summary>
+    public static string BaseOutput(string videoPath, bool small = false)
+    {
+        var folder = Path.GetDirectoryName(Path.GetFullPath(videoPath))!;
+        var name = Path.GetFileNameWithoutExtension(videoPath);
+        var ext = SubtitleMuxer.Extension(SubtitleMuxer.ContainerFor(videoPath));
+        var tag = small ? "English dub, small" : "English dub";
+        return Path.Combine(folder, $"{name} ({tag}){ext}");
+    }
+
     public static string Filter(int audioTrack, DuckLevel duck, double voiceGainDb)
     {
         string gain = voiceGainDb.ToString("0.#", CultureInfo.InvariantCulture), ratio = Ratio(duck).ToString("0.#", CultureInfo.InvariantCulture);

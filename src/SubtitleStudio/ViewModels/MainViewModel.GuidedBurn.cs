@@ -86,7 +86,7 @@ public sealed partial class MainViewModel
 
     /// <summary>Can a guided removal run start: the queue has videos, OCR and FFmpeg are ready, and nothing is busy.</summary>
     public bool CanStartGuidedBurn => !GuidedBurnActive && !GuidedDubActive && !BatchBusy && !BurnedInBusy
-                                      && OcrAvailable && FfmpegStatus.IsComplete && BuildGuidedBurnItems().Count > 0;
+                                      && OcrAvailable && FfmpegStatus.IsComplete && BatchRows.Any(r => r.Include && r.Item.IsVideo);
 
     public RelayCommand StartGuidedBurnCommand { get; private set; } = null!;
     public AsyncRelayCommand GuidedBurnNextCommand { get; private set; } = null!;
@@ -143,20 +143,35 @@ public sealed partial class MainViewModel
     /// </summary>
     private async System.Threading.Tasks.Task AutoRemoveAsync()
     {
-        if (!GuidedBurnActive) return;
-        await DetectBurnedInAsync().ConfigureAwait(true);
-        if (!GuidedBurnActive) return; // stopped while detecting
+        try
+        {
+            if (!GuidedBurnActive) return;
+            await DetectBurnedInAsync().ConfigureAwait(true);
+            if (!GuidedBurnActive) return; // stopped while detecting
 
-        if (_detection is { Result.Likely: true })
-        {
-            // GuidedBurnActive is true, so CreateCleanVideoAsync saves next to the original with the auto name, no prompt.
-            await CreateCleanVideoAsync(null).ConfigureAwait(true);
-            _guidedBurnDone++;
+            if (_detection is { Result.Likely: true })
+            {
+                // GuidedBurnActive is true, so CreateCleanVideoAsync saves next to the original with the auto name, no prompt.
+                bool ok = await CreateCleanVideoAsync(null).ConfigureAwait(true);
+                if (!GuidedBurnActive) return;                   // Stop was pressed during the removal
+                if (!ok)
+                {
+                    EndGuidedBurn($"Guided removal stopped: episode {_guidedBurnIndex + 1} didn't finish ({_guidedBurnDone} of {_guidedBurn.Count} done).", handOff: false, StatusKind.Warning);
+                    return;
+                }
+                _guidedBurnDone++;
+            }
+            else
+            {
+                _s.Log.Info("Remove", $"Guided removal: {BurnedInVideo?.Name}: no burned-in subtitles detected, left as is.");
+                SetStatus($"{BurnedInVideo?.Name}: no burned-in subtitles found — nothing to remove.", StatusKind.Info);
+            }
         }
-        else
+        catch (System.Exception ex)
         {
-            _s.Log.Info("Remove", $"Guided removal: {BurnedInVideo?.Name}: no burned-in subtitles detected, left as is.");
-            SetStatus($"{BurnedInVideo?.Name}: no burned-in subtitles found — nothing to remove.", StatusKind.Info);
+            _s.Log.Error("Remove", $"Guided removal: {BurnedInVideo?.Name} failed: {ex}");
+            if (GuidedBurnActive) EndGuidedBurn($"Guided removal stopped after an error on episode {_guidedBurnIndex + 1}: {ex.Message}", handOff: false, StatusKind.Warning);
+            return;
         }
         if (GuidedBurnActive) AdvanceGuidedBurn(_guidedBurnIndex + 1);
     }
@@ -164,7 +179,13 @@ public sealed partial class MainViewModel
     private async System.Threading.Tasks.Task GuidedBurnNextAsync()
     {
         if (!GuidedBurnActive) return;
-        _guidedBurnDone++;
+        // Count this episode as cleaned only if a cleaned file for it actually exists next to the original — pressing
+        // Next without removing (or after a failed removal) shouldn't inflate the final tally.
+        var video = _guidedBurn[_guidedBurnIndex].Video;
+        var expected = System.IO.Path.Combine(
+            System.IO.Path.GetDirectoryName(video.FullPath) ?? string.Empty,
+            Services.BurnedIn.SubtitleRemover.SuggestedOutputName(video.FullPath));
+        if (System.IO.File.Exists(expected)) _guidedBurnDone++;
         await System.Threading.Tasks.Task.CompletedTask;
         AdvanceGuidedBurn(_guidedBurnIndex + 1);
     }
@@ -179,8 +200,10 @@ public sealed partial class MainViewModel
     private void GuidedBurnStop()
     {
         if (!GuidedBurnActive) return;
+        // Actually halt the episode in flight (auto mode), not just prevent the next one.
+        _burnedInCts?.Cancel();
         _s.Log.Info("Remove", $"Guided removal stopped at episode {_guidedBurnIndex + 1} of {_guidedBurn.Count} ({_guidedBurnDone} done).");
-        EndGuidedBurn($"Guided removal stopped: {_guidedBurnDone} of {_guidedBurn.Count} done.", handOff: false);
+        EndGuidedBurn($"Guided removal stopped: {_guidedBurnDone} of {_guidedBurn.Count} done.", handOff: false, StatusKind.Warning);
     }
 
     private void FinishGuidedBurn()
@@ -196,7 +219,7 @@ public sealed partial class MainViewModel
     /// End the run. In combined mode a finished (not stopped) sweep then starts guided dubbing on the same queue, so the
     /// user walks the season once. Otherwise it returns to the Batch tab.
     /// </summary>
-    private void EndGuidedBurn(string message, bool handOff)
+    private void EndGuidedBurn(string message, bool handOff, StatusKind kind = StatusKind.Success)
     {
         _guidedBurnIndex = -1;
         RaiseGuidedBurn();
@@ -207,7 +230,7 @@ public sealed partial class MainViewModel
             return;
         }
         SelectedTabIndex = Tabs.Batch;
-        SetStatus(message + (handOff ? " (Nothing to dub — no subtitles are ready yet.)" : string.Empty), StatusKind.Success);
+        SetStatus(message + (handOff ? " (Nothing to dub — no subtitles are ready yet.)" : string.Empty), kind);
     }
 
     private void RaiseGuidedBurn()

@@ -54,8 +54,13 @@ public sealed partial class MainViewModel
 
     public bool GuidedDubHasNext => GuidedDubActive && _guidedDubIndex + 1 < _guidedDub.Count;
 
-    /// <summary>Can a guided-dubbing run be started: the queue has episodes with a subtitle to dub, and nothing is busy.</summary>
-    public bool CanStartGuidedDub => !GuidedDubActive && !BatchBusy && !DubbingBusy && BuildGuidedDubItems().Count > 0;
+    /// <summary>
+    /// Can a guided-dubbing run be started. This is the cheap gate — the queue has included video episodes and nothing
+    /// is busy — evaluated on every command requery, so it deliberately does NOT probe the disk for subtitles.
+    /// StartGuidedDub does that once and reports if none qualify.
+    /// </summary>
+    public bool CanStartGuidedDub => !GuidedDubActive && !BatchBusy && !DubbingBusy
+                                     && BatchRows.Any(r => r.Include && r.Item.IsVideo);
 
     public RelayCommand StartGuidedDubCommand { get; private set; } = null!;
     public AsyncRelayCommand GuidedDubNextCommand { get; private set; } = null!;
@@ -124,20 +129,39 @@ public sealed partial class MainViewModel
     }
 
     /// <summary>
-    /// Auto-start mode: dub the loaded episode to a default output name (no save prompt), then advance when it finishes.
+    /// Auto-start mode: dub the loaded episode to a default output name (no save prompt), then advance only when it
+    /// actually finished. A cancel (Stop or Cancel), a failure, or any unexpected error ends the run instead of
+    /// barrelling on to the next episode — and the whole thing is guarded, so a throw from the dub can't crash the app
+    /// through this fire-and-forget path.
     /// </summary>
     private async System.Threading.Tasks.Task AutoStartDubAsync()
     {
-        if (PairedVideo is not { } video || !CanMakeDubbedVideo) return;
-        var output = Services.Dubbing.DubMixer.SuggestOutput(video.FullPath, small: false);
-        await MakeDubbedVideoAsync(output).ConfigureAwait(true);
-        if (GuidedDubActive) { _guidedDubDone++; LoadGuidedDubEpisode(_guidedDubIndex + 1); }
+        bool ok;
+        try
+        {
+            if (PairedVideo is not { } video || !CanMakeDubbedVideo) return;
+            var output = Services.Dubbing.DubMixer.SuggestOutput(video.FullPath, small: false);
+            ok = await MakeDubbedVideoAsync(output).ConfigureAwait(true);
+        }
+        catch (System.Exception ex)
+        {
+            _s.Log.Error("Dubbing", $"Guided dubbing: {PairedVideo?.Name} failed: {ex}");
+            if (GuidedDubActive) EndGuidedDub($"Guided dubbing stopped after an error on episode {_guidedDubIndex + 1}: {ex.Message}");
+            return;
+        }
+        if (!GuidedDubActive) return;                         // Stop was pressed during the dub
+        if (!ok) { EndGuidedDub($"Guided dubbing stopped: episode {_guidedDubIndex + 1} didn't finish ({_guidedDubDone} of {_guidedDub.Count} done)."); return; }
+        _guidedDubDone++;
+        LoadGuidedDubEpisode(_guidedDubIndex + 1);
     }
 
     private async System.Threading.Tasks.Task GuidedDubNextAsync()
     {
         if (!GuidedDubActive) return;
-        _guidedDubDone++;
+        // Count this episode as done only if a dubbed video for it actually exists — pressing Next without dubbing
+        // (or after a failed dub) shouldn't inflate the final tally.
+        var expected = Services.Dubbing.DubMixer.BaseOutput(_guidedDub[_guidedDubIndex].Video.FullPath, small: false);
+        if (System.IO.File.Exists(expected)) _guidedDubDone++;
         await System.Threading.Tasks.Task.CompletedTask;
         LoadGuidedDubEpisode(_guidedDubIndex + 1);
     }
@@ -152,22 +176,24 @@ public sealed partial class MainViewModel
     private void GuidedDubStop()
     {
         if (!GuidedDubActive) return;
+        // Actually halt the episode in flight (auto-start mode), not just prevent the next one.
+        _dubbingCts?.Cancel();
         _s.Log.Info("Dubbing", $"Guided dubbing stopped at episode {_guidedDubIndex + 1} of {_guidedDub.Count} ({_guidedDubDone} done).");
-        EndGuidedDub($"Guided dubbing stopped: {_guidedDubDone} of {_guidedDub.Count} done.");
+        EndGuidedDub($"Guided dubbing stopped: {_guidedDubDone} of {_guidedDub.Count} done.", StatusKind.Warning);
     }
 
     private void FinishGuidedDub()
     {
         _s.Log.Success("Dubbing", $"Guided dubbing finished: {_guidedDubDone} of {_guidedDub.Count} episode(s) done.");
-        EndGuidedDub($"Guided dubbing finished: {_guidedDubDone} of {_guidedDub.Count} episode(s) dubbed.");
+        EndGuidedDub($"Guided dubbing finished: {_guidedDubDone} of {_guidedDub.Count} episode(s) dubbed.", StatusKind.Success);
     }
 
-    private void EndGuidedDub(string message)
+    private void EndGuidedDub(string message, StatusKind kind = StatusKind.Success)
     {
         _guidedDubIndex = -1;
         RaiseGuidedDub();
         SelectedTabIndex = Tabs.Batch;
-        SetStatus(message, StatusKind.Success);
+        SetStatus(message, kind);
     }
 
     private void RaiseGuidedDub()

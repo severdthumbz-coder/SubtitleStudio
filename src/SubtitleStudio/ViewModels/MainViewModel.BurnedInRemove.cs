@@ -231,7 +231,7 @@ public sealed partial class MainViewModel
     {
         _removalMethod = RemovalMethods[0];
         PreviewRemovalCommand = new AsyncRelayCommand(PreviewRemovalAsync, () => CanRunBurnedIn && _detection is not null && !AiNeedsModel);
-        CreateCleanVideoCommand = new AsyncRelayCommand(() => CreateCleanVideoAsync(null), () => CanRunBurnedIn && _detection is not null && !AiNeedsModel);
+        CreateCleanVideoCommand = new AsyncRelayCommand(async () => await CreateCleanVideoAsync(null), () => CanRunBurnedIn && _detection is not null && !AiNeedsModel);
         DownloadAiModelCommand = new AsyncRelayCommand(DownloadAiModelAsync, () => !BurnedInBusy && AiAvailable && !AiModelInstalled);
         ImportAiModelCommand = new AsyncRelayCommand(ImportAiModelAsync, () => !BurnedInBusy && AiAvailable);
         ShowCompareCommand = new RelayCommand(() => ShowCompare = true, () => HasComparison);
@@ -319,11 +319,12 @@ public sealed partial class MainViewModel
     /// prompt, during a guided run (so the hand-off from the Batch tab is never interrupted by a dialog); otherwise
     /// a file the user chooses (suggested: "Name (no subs).ext").
     /// </summary>
-    private async Task CreateCleanVideoAsync(string? restartOutput)
+    /// <summary>Returns true only when a cleaned video was produced (false on any early return, cancel, or error).</summary>
+    private async Task<bool> CreateCleanVideoAsync(string? restartOutput)
     {
         var video = BurnedInVideo;
         var detection = _detection;
-        if (video is null || detection is null || FfmpegStatus.FfmpegPath is not { } ffmpeg) return;
+        if (video is null || detection is null || FfmpegStatus.FfmpegPath is not { } ffmpeg) return false;
 
         var suggested = SubtitleRemover.SuggestedOutputName(video.FullPath);
         var ext = Path.GetExtension(suggested);
@@ -332,14 +333,14 @@ public sealed partial class MainViewModel
                 ? Path.Combine(Path.GetDirectoryName(video.FullPath) ?? string.Empty, suggested)
                 : _s.Dialogs.SaveFile("Save the video without burned-in subtitles",
                     $"Video (*{ext})|*{ext}", 1, Path.GetDirectoryName(video.FullPath), suggested));
-        if (output is null) return;
+        if (output is null) return false;
         if (string.Equals(Path.GetFullPath(output), Path.GetFullPath(video.FullPath), StringComparison.OrdinalIgnoreCase))
         {
             SetStatus("Choose a new file name: the original video is never overwritten.", StatusKind.Warning);
-            return;
+            return false;
         }
 
-        if (!PreflightDrives(video.FullPath, output)) return;
+        if (!PreflightDrives(video.FullPath, output)) return false;
 
         CancelFrameRead();
         ShowCompare = false;
@@ -347,7 +348,7 @@ public sealed partial class MainViewModel
         var at = _frameTime;
 
         BeginSessionJob(SessionJobKind.CreateVideo, video.FullPath, output);
-        await RunBurnedInAsync("Removing the subtitles from the video", async ct =>
+        bool completed = await RunBurnedInAsync("Removing the subtitles from the video", async ct =>
         {
             var encoder = await EncoderAsync(ffmpeg, ct);
             var started = DateTime.UtcNow;
@@ -368,6 +369,7 @@ public sealed partial class MainViewModel
         });
         EndSessionJob();
         RelayCommand.Refresh();
+        return completed;
     }
 
     /// <summary>

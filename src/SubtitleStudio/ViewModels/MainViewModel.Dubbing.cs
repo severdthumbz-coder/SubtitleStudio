@@ -459,14 +459,15 @@ public sealed partial class MainViewModel
     /// With <paramref name="presetOutput"/> set (guided-dubbing auto mode), the save-location prompt and the cloning
     /// confirmation are skipped — the dub is written to that path without asking, so a queue can run hands-free.
     /// </summary>
-    private async Task MakeDubbedVideoAsync(string? presetOutput = null)
+    /// <summary>Returns true only when the dubbed video was produced (false on any early return, cancel, or error).</summary>
+    private async Task<bool> MakeDubbedVideoAsync(string? presetOutput = null)
     {
-        if (PairedVideo is not { } video) return;
+        if (PairedVideo is not { } video) return false;
         var ff = _s.Ffmpeg.Resolve(_s.Config.FfmpegPath);
         if (!ff.IsComplete)
         {
             SetStatus("ffmpeg is needed to add the voice to the video: set it in Settings > Engines & tools.", StatusKind.Error);
-            return;
+            return false;
         }
         // A smaller file only makes sense when the source has bitrate to spare; on an already low-bitrate video a
         // re-encode would only grow it (the new English track adds to the picture that's already small). In that case
@@ -487,12 +488,12 @@ public sealed partial class MainViewModel
         bool unattended = presetOutput is not null || GuidedDubActive;
         var output = presetOutput ?? (GuidedDubActive ? suggested
             : _s.Dialogs.SaveFile("Save the dubbed video", filter, 1, video.Folder, Path.GetFileName(suggested)));
-        if (output is null) return;
-        if (!unattended && !ConfirmCloningRun()) return;
+        if (output is null) return false;
+        if (!unattended && !ConfirmCloningRun()) return false;
         DubbingReport = string.Empty;
         var duck = SelectedDubbingDuck.Level;
         bool makeDefault = DubbingDefaultTrack;
-        await RunDubbingWorkAsync("Making the dubbed video", async ct =>
+        return await RunDubbingWorkAsync("Making the dubbed video", async ct =>
         {
             IReadOnlyList<string>? smallVideo = null;
             if (smallKbps is { } k)
@@ -733,7 +734,8 @@ public sealed partial class MainViewModel
             + (fitted ? " Shortening the subtitle text, or merging it with the next line, helps those." : " Turn on fitting, or choose a faster speed.");
     }
 
-    private async Task RunDubbingWorkAsync(string what, Func<CancellationToken, Task> work)
+    /// <summary>Runs the dubbing work. Returns true only when the work block ran to completion (no cancel, no error).</summary>
+    private async Task<bool> RunDubbingWorkAsync(string what, Func<CancellationToken, Task> work)
     {
         _dubbingCts = new CancellationTokenSource();
         DubbingBusy = true;
@@ -745,6 +747,7 @@ public sealed partial class MainViewModel
             try
             {
                 await work(_dubbingCts.Token);
+                return true;
             }
             finally
             {
@@ -755,6 +758,7 @@ public sealed partial class MainViewModel
         {
             DubbingStatus = "Cancelled.";
             SetStatus(what + " cancelled.");
+            return false;
         }
         catch (Exception ex) when (ex is InvalidOperationException or IOException or InvalidDataException or UnauthorizedAccessException
                                        or System.Net.Http.HttpRequestException or ArgumentException)
@@ -762,6 +766,7 @@ public sealed partial class MainViewModel
             DubbingStatus = ex.Message;
             SetStatus($"{what} failed: {ex.Message}", StatusKind.Error);
             _s.Log.Error("Dubbing", $"{what} failed: {ex}");
+            return false;
         }
         finally
         {
@@ -794,7 +799,7 @@ public sealed partial class MainViewModel
         StopPreviewCommand = new RelayCommand(() => _s.AudioPreview.Stop());
         UseSelectedLineCommand = new RelayCommand(() => TakeSelectedLine(force: true), () => SelectedCue is not null);
         MakeVoiceTrackCommand = new AsyncRelayCommand(MakeVoiceTrackAsync, () => CanMakeVoiceTrack);
-        MakeDubbedVideoCommand = new AsyncRelayCommand(() => MakeDubbedVideoAsync(), () => CanMakeDubbedVideo);
+        MakeDubbedVideoCommand = new AsyncRelayCommand(async () => await MakeDubbedVideoAsync(), () => CanMakeDubbedVideo);
         CancelDubbingCommand = new RelayCommand(() => _dubbingCts?.Cancel(), () => DubbingBusy);
         _previewText = "Hello. This is how I sound when I read your subtitles.";
         InitDubbingPreview();

@@ -5,6 +5,15 @@ The version is the `<FullVersion>` value in `src/SubtitleStudio/SubtitleStudio.c
 This file is embedded in the app and shown under Help > Revision history, and CI fails if the
 current FullVersion has no entry here.
 
+## [1.0.0.130] - 2026-12-02
+
+### Fixed
+- A guided run (dubbing or burned-in removal) in auto-start mode can now be stopped, and can no longer crash the app. Previously, pressing Cancel during an auto-start episode would cancel that one but immediately load and start the next, and an unexpected error during a hands-free dub could bring the app down. Now: Stop halts the episode in flight and ends the run; a cancelled, failed, or errored episode ends the run instead of barrelling on; and any unexpected error is caught and reported rather than crashing.
+- The "X of N done" tally at the end of a guided run now counts only episodes that actually produced an output. A failed or cancelled episode in auto mode, and pressing "Next" without dubbing/removing an episode, no longer inflate the count — an episode is counted only when its dubbed or cleaned file exists.
+
+### Changed
+- The Start buttons for guided dubbing and guided removal no longer probe the disk on every UI refresh to decide whether they're enabled; they enable as soon as the queue has video episodes, and the run itself reports if none have a subtitle to dub yet. Smoother on large queues.
+
 ## [1.0.0.129] - 2026-11-13
 
 ### Changed

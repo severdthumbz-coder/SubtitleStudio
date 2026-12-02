@@ -391,7 +391,8 @@ public sealed partial class MainViewModel
         EndSessionJob();
     }
 
-    private async Task RunBurnedInAsync(string what, Func<CancellationToken, Task> work)
+    /// <summary>Runs the burned-in work. Returns true only when the work block ran to completion (no cancel, no error).</summary>
+    private async Task<bool> RunBurnedInAsync(string what, Func<CancellationToken, Task> work)
     {
         _burnedInCts = new CancellationTokenSource();
         BurnedInBusy = true;
@@ -401,16 +402,19 @@ public sealed partial class MainViewModel
         try
         {
             await work(_burnedInCts.Token);
+            return true;
         }
         catch (OperationCanceledException)
         {
             BurnedInStatus = "Cancelled.";
             SetStatus(what + " cancelled.");
+            return false;
         }
         catch (Exception ex) when (ex is InvalidOperationException or IOException or ArgumentException or System.ComponentModel.Win32Exception)
         {
             BurnedInStatus = ex.Message;
             SetStatus($"{what} failed: {ex.Message}", StatusKind.Error);
+            return false;
         }
         finally
         {
