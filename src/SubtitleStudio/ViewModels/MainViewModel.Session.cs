@@ -109,6 +109,7 @@ public sealed partial class MainViewModel
             snapshot.Editor = EditorSession.From(doc, IsDirty, PairedVideo?.FullPath, Math.Max(0, selected), _standaloneBaseName);
         }
         snapshot.Batch = CaptureBatchSession();
+        snapshot.Guided = CaptureGuidedSession();
         return snapshot;
     }
 
@@ -122,8 +123,14 @@ public sealed partial class MainViewModel
         _restoring = true;
         try
         {
-            var existing = snapshot.Files.Where(File.Exists).ToList();
-            int missing = snapshot.Files.Count - existing.Count;
+            // Import the saved files, plus any guided-run episodes not already among them (a guided sweep only adds an
+            // episode to the file list when it reaches it, so later episodes must be brought in here to resume in full).
+            var wanted = new List<string>(snapshot.Files);
+            if (snapshot.Guided is { Videos.Count: > 0 } gv)
+                foreach (var v in gv.Videos)
+                    if (!wanted.Any(w => string.Equals(w, v, StringComparison.OrdinalIgnoreCase))) wanted.Add(v);
+            var existing = wanted.Where(File.Exists).ToList();
+            int missing = snapshot.Files.Count(f => !File.Exists(f));
             if (existing.Count > 0) await ImportAsync(existing, "restored session");
             MediaItem? Find(string? path) => path is null ? null : Files.FirstOrDefault(f => string.Equals(f.FullPath, path, StringComparison.OrdinalIgnoreCase));
 
@@ -176,9 +183,14 @@ public sealed partial class MainViewModel
             _s.Log.Info("Session", restored + " Saved " + snapshot.SavedUtc.ToLocalTime().ToString("g") + (snapshot.AppVersion is { } v ? $" by build {v}." : "."));
 
             // A batch that didn't finish: put its queue and options back on the Batch tab (the user presses Start to
-            // carry on). Done last so its own status message is the one left on screen.
+            // carry on).
             if (snapshot.Batch is { Files.Count: > 0 } batch)
                 await RestoreBatchSession(batch);
+
+            // A guided run (dubbing or removal) that was mid-sweep: land back on the episode it stopped on. Done last so
+            // it takes the user straight to the Dubbing/Burned-in tab and leaves its own status on screen.
+            if (snapshot.Guided is { Videos.Count: > 0 } guided)
+                RestoreGuidedSession(guided);
         }
         finally
         {

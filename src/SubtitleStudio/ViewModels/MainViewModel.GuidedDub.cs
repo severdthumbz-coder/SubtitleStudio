@@ -205,4 +205,101 @@ public sealed partial class MainViewModel
         OnPropertyChanged(nameof(CanStartGuidedDub));
         RelayCommand.Refresh();
     }
+
+    // ---- Session resume (crash recovery) --------------------------------------------------------------------------
+
+    /// <summary>
+    /// Captures a guided run in progress (dubbing or burned-in removal) so it can be offered back after a crash. Returns
+    /// null when no guided run is active. Only the episode list, where it stopped, and how many are done are kept —
+    /// finished outputs are detected on disk when it resumes, so nothing is redone.
+    /// </summary>
+    private Services.GuidedSession? CaptureGuidedSession()
+    {
+        if (GuidedDubActive)
+            return new Services.GuidedSession
+            {
+                Kind = "dub",
+                Videos = _guidedDub.Select(i => i.Video.FullPath).ToList(),
+                SubtitlePaths = _guidedDub.Select(i => i.SubtitlePath).ToList(),
+                Index = _guidedDubIndex,
+                Done = _guidedDubDone,
+            };
+        if (GuidedBurnActive)
+            return new Services.GuidedSession
+            {
+                Kind = "burn",
+                Videos = _guidedBurn.Select(i => i.Video.FullPath).ToList(),
+                Index = _guidedBurnIndex,
+                Done = _guidedBurnDone,
+                Combined = GuidedBurnCombined,
+            };
+        return null;
+    }
+
+    /// <summary>
+    /// Puts a guided run back after a restore: rebuilds the episode list (dropping any file that's gone), lands on the
+    /// episode it stopped on, and shows the banner. It always resumes in wait mode — a restored run never auto-starts a
+    /// dub or removal, since no one may be watching. The user presses Next (or dubs/removes) to carry on.
+    /// </summary>
+    private void RestoreGuidedSession(Services.GuidedSession g)
+    {
+        if (g.Videos.Count == 0) return;
+        // The files were re-imported at the start of the restore, so each episode should already be in Files.
+        MediaItem? Resolve(string path) => Files.FirstOrDefault(f => string.Equals(f.FullPath, path, System.StringComparison.OrdinalIgnoreCase));
+
+        if (g.Kind == "burn")
+        {
+            var items = new List<GuidedBurnItem>();
+            foreach (var v in g.Videos)
+                if (Resolve(v) is { } mi) items.Add(new GuidedBurnItem(mi));
+            if (items.Count == 0) { SetStatus("The guided removal couldn't resume: its episodes are no longer available.", StatusKind.Warning); return; }
+            _guidedBurn = items;
+            _guidedBurnDone = System.Math.Min(g.Done, items.Count);
+            GuidedBurnCombined = g.Combined;
+            int index = System.Math.Clamp(g.Index, 0, items.Count - 1);
+            _s.Log.Info("Remove", $"Resuming guided removal at episode {index + 1} of {items.Count} ({_guidedBurnDone} already done).");
+            // Resume in wait mode regardless of the saved auto-start setting — nobody may be here to watch.
+            LoadGuidedBurnEpisodeOnResume(index);
+        }
+        else if (g.Kind == "dub")
+        {
+            var items = new List<GuidedDubItem>();
+            for (int i = 0; i < g.Videos.Count; i++)
+            {
+                var v = g.Videos[i];
+                var sub = i < g.SubtitlePaths.Count ? g.SubtitlePaths[i] : null;
+                if (Resolve(v) is { } mi && sub is not null && System.IO.File.Exists(sub))
+                    items.Add(new GuidedDubItem(mi, sub));
+            }
+            if (items.Count == 0) { SetStatus("The guided dubbing couldn't resume: its episodes are no longer available.", StatusKind.Warning); return; }
+            _guidedDub = items;
+            _guidedDubDone = System.Math.Min(g.Done, items.Count);
+            int index = System.Math.Clamp(g.Index, 0, items.Count - 1);
+            _s.Log.Info("Dubbing", $"Resuming guided dubbing at episode {index + 1} of {items.Count} ({_guidedDubDone} already done).");
+            LoadGuidedDubEpisodeOnResume(index);
+        }
+    }
+
+    /// <summary>Like LoadGuidedDubEpisode but never auto-starts — used when resuming after a crash.</summary>
+    private void LoadGuidedDubEpisodeOnResume(int index)
+    {
+        if (index < 0 || index >= _guidedDub.Count) { FinishGuidedDub(); return; }
+        _guidedDubIndex = index;
+        var item = _guidedDub[index];
+        try
+        {
+            var doc = _s.SubtitleFormats.Load(item.SubtitlePath);
+            var video = Files.FirstOrDefault(f => string.Equals(f.FullPath, item.Video.FullPath, System.StringComparison.OrdinalIgnoreCase)) ?? item.Video;
+            if (!Files.Contains(video)) Files.Add(video);
+            LoadDocument(doc, video, selectIndex: 0);
+            SelectedTabIndex = Tabs.Dubbing;
+            RaiseGuidedDub();
+            SetStatus($"Guided dubbing resumed at {index + 1} of {_guidedDub.Count}: {item.Video.Name}. Dub it, then press Next.", StatusKind.Info);
+        }
+        catch (System.Exception ex) when (ex is System.IO.IOException or System.InvalidOperationException)
+        {
+            _s.Log.Error("Dubbing", $"Guided dubbing: couldn't load {item.Video.Name}: {ex.Message}");
+            LoadGuidedDubEpisodeOnResume(index + 1);
+        }
+    }
 }

@@ -5,7 +5,10 @@ The version is the `<FullVersion>` value in `src/SubtitleStudio/SubtitleStudio.c
 This file is embedded in the app and shown under Help > Revision history, and CI fails if the
 current FullVersion has no entry here.
 
-## [1.0.0.130] - 2026-12-02
+## [1.0.0.131] - 2026-12-02
+
+### Added
+- Guided runs now resume after a crash. If the app stops partway through a guided dubbing or guided burned-in removal sweep, "Restore session after a crash" now offers the run back and lands you on the episode it stopped on, with the count of what's already done. Episodes still to come are brought back into the file list so the whole sweep continues, and already-finished dubbed/cleaned files are left alone. A resumed run always picks up in wait mode — it never auto-starts a dub or a removal with no one there to watch — so you press Next (or dub/remove) to carry on. The restore prompt lists the guided run alongside any editor, batch, or burned-in work it's offering back. (Session format version raised to 2; a session saved by this build won't be offered back by an older build.)
 
 ### Fixed
 - A guided run (dubbing or burned-in removal) in auto-start mode can now be stopped, and can no longer crash the app. Previously, pressing Cancel during an auto-start episode would cancel that one but immediately load and start the next, and an unexpected error during a hands-free dub could bring the app down. Now: Stop halts the episode in flight and ends the run; a cancelled, failed, or errored episode ends the run instead of barrelling on; and any unexpected error is caught and reported rather than crashing.

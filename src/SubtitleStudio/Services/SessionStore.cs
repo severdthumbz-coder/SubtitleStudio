@@ -92,6 +92,26 @@ public sealed class BatchSession
     public DateTime StartedUtc { get; set; }
 }
 
+/// <summary>
+/// A guided run (dubbing or burned-in removal) that was walking a queue one episode at a time when the session was
+/// saved, so it can be offered back and picked up at the episode it stopped on. The episode list is kept by path;
+/// already-finished outputs are detected on disk, so resuming re-enters the walk-through at the saved index without
+/// redoing anything. A restored run always resumes in wait mode — it never auto-starts a dub or a removal with no one
+/// there to watch it.
+/// </summary>
+public sealed class GuidedSession
+{
+    /// <summary>"dub" or "burn".</summary>
+    public string Kind { get; set; } = string.Empty;
+    /// <summary>Video paths, in order. For a dub, SubtitlePaths has the matching subtitle for each.</summary>
+    public List<string> Videos { get; set; } = new();
+    public List<string> SubtitlePaths { get; set; } = new();
+    public int Index { get; set; }
+    public int Done { get; set; }
+    /// <summary>Combined removal+dubbing walk-through (burn runs only).</summary>
+    public bool Combined { get; set; }
+}
+
 /// <summary>The Burned-in tab: the video, what Detect found (so it needn't run again) and the settings.</summary>
 public sealed class BurnedInSession
 {
@@ -120,10 +140,12 @@ public sealed class SessionSnapshot
     public EditorSession? Editor { get; set; }
     public SessionJob? Job { get; set; }
     public BatchSession? Batch { get; set; }
+    public GuidedSession? Guided { get; set; }
 
     /// <summary>Anything worth offering to restore (an empty app isn't).</summary>
     [JsonIgnore]
-    public bool HasContent => Files.Count > 0 || Editor is { Cues.Count: > 0 } || Job is not null || Batch is { Files.Count: > 0 };
+    public bool HasContent => Files.Count > 0 || Editor is { Cues.Count: > 0 } || Job is not null
+        || Batch is { Files.Count: > 0 } || Guided is { Videos.Count: > 0 };
 
     /// <summary>One line per item for the restore prompt.</summary>
     public IReadOnlyList<string> Describe()
@@ -139,6 +161,11 @@ public sealed class SessionSnapshot
         if (Batch is { Files.Count: > 0 } batch)
             lines.Add((batch.Files.Count == 1 ? "A batch of 1 episode" : $"A batch of {batch.Files.Count} episodes")
                 + " that didn't finish (already-done episodes are kept; it carries on from where it stopped)");
+        if (Guided is { Videos.Count: > 0 } g)
+        {
+            var what = g.Kind == "burn" ? "Guided burned-in removal" : "Guided dubbing";
+            lines.Add($"{what} stopped at episode {Math.Min(g.Index + 1, g.Videos.Count)} of {g.Videos.Count} (it carries on from there)");
+        }
         return lines;
     }
 }
@@ -151,7 +178,7 @@ public sealed class SessionSnapshot
 /// </summary>
 public sealed class SessionStore
 {
-    public const int CurrentVersion = 1;
+    public const int CurrentVersion = 2;
     public const string FileName = "subt_session.json";
 
     private static readonly JsonSerializerOptions Json = new()

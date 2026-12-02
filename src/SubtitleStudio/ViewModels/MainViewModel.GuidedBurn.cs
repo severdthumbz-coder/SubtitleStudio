@@ -215,6 +215,20 @@ public sealed partial class MainViewModel
     /// <summary>Move to the next episode, or finish when past the end.</summary>
     private void AdvanceGuidedBurn(int index) => LoadGuidedBurnEpisode(index);
 
+    /// <summary>Like LoadGuidedBurnEpisode but never auto-removes — used when resuming after a crash.</summary>
+    private void LoadGuidedBurnEpisodeOnResume(int index)
+    {
+        if (index < 0 || index >= _guidedBurn.Count) { FinishGuidedBurn(); return; }
+        _guidedBurnIndex = index;
+        var item = _guidedBurn[index];
+        var video = Files.FirstOrDefault(f => string.Equals(f.FullPath, item.Video.FullPath, System.StringComparison.OrdinalIgnoreCase)) ?? item.Video;
+        if (!Files.Contains(video)) Files.Add(video);
+        BurnedInVideo = video;
+        SelectedTabIndex = Tabs.BurnedIn;
+        RaiseGuidedBurn();
+        SetStatus($"Guided removal resumed at {index + 1} of {_guidedBurn.Count}: {item.Video.Name}. Press Detect, review the area, preview, then Next.", StatusKind.Info);
+    }
+
     /// <summary>
     /// End the run. In combined mode a finished (not stopped) sweep then starts guided dubbing on the same queue, so the
     /// user walks the season once. Otherwise it returns to the Batch tab.
