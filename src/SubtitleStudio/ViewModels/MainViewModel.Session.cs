@@ -127,8 +127,8 @@ public sealed partial class MainViewModel
             // episode to the file list when it reaches it, so later episodes must be brought in here to resume in full).
             var wanted = new List<string>(snapshot.Files);
             if (snapshot.Guided is { Videos.Count: > 0 } gv)
-                foreach (var v in gv.Videos)
-                    if (!wanted.Any(w => string.Equals(w, v, StringComparison.OrdinalIgnoreCase))) wanted.Add(v);
+                foreach (var guidedVideo in gv.Videos)
+                    if (!wanted.Any(w => string.Equals(w, guidedVideo, StringComparison.OrdinalIgnoreCase))) wanted.Add(guidedVideo);
             var existing = wanted.Where(File.Exists).ToList();
             int missing = snapshot.Files.Count(f => !File.Exists(f));
             if (existing.Count > 0) await ImportAsync(existing, "restored session");
